@@ -7,6 +7,7 @@ import type {
   BoardStateResponse,
   EditorTargetLocation,
   RepertoireListResponse,
+  Side,
   SyncStatus,
   TrainingSessionState,
   VariantSegment,
@@ -21,6 +22,7 @@ export function App() {
   const [coreStatus, setCoreStatus] = useState<'connecting' | 'ready' | 'error'>('connecting');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedTrainId, setSelectedTrainId] = useState<string | null>(null);
+  const [selectedTrainSide, setSelectedTrainSide] = useState<Side | null>(null);
   const [pausedTraining, setPausedTraining] = useState<TrainingSessionState | null>(null);
   const [analysisHandoff, setAnalysisHandoff] = useState<AnalysisHandoff | null>(null);
   const [editorTarget, setEditorTarget] = useState<EditorTargetLocation | null>(null);
@@ -69,9 +71,10 @@ export function App() {
     void init();
   }, [refreshRepertoire]);
 
-  const handleTrainVariant = (segmentId: string) => {
+  const handleTrainVariant = (segmentId: string, trainSide?: Side) => {
     setPausedTraining(null);
     setSelectedTrainId(segmentId);
+    setSelectedTrainSide(trainSide ?? null);
     setMode('trainer');
   };
 
@@ -188,6 +191,7 @@ export function App() {
         <TrainerView
           segments={segments}
           initialSegmentId={selectedTrainId}
+          initialTrainSide={selectedTrainSide}
           resumedSession={pausedTraining}
           onRefresh={refreshRepertoire}
           onOpenInAnalysis={handleOpenInAnalysis}

@@ -388,7 +388,7 @@ export function AnalysisView({
                   >
                     <div className="variant-item-top">
                       <span className={`side-badge ${m.side}`}>
-                        {m.side === 'white' ? 'W' : 'B'}
+                        {m.side === 'white' ? 'W' : m.side === 'black' ? 'B' : 'W/B'}
                       </span>
                       <span className="variant-name">{m.name}</span>
                       <span className="score-badge">{Math.round(m.effectiveScore)}%</span>
@@ -416,7 +416,9 @@ export function AnalysisView({
                   onClick={() => onOpenVariantInEditor?.(m.segmentId, m.plyIndex)}
                   title="Open variant at this position in Editor"
                 >
-                  <span className={`side-badge ${m.side}`}>{m.side === 'white' ? 'W' : 'B'}</span>
+                  <span className={`side-badge ${m.side}`}>
+                    {m.side === 'white' ? 'W' : m.side === 'black' ? 'B' : 'W/B'}
+                  </span>
                   <span>{m.name}</span>
                   <span className="muted">· {formatMatchLocation(m)}</span>
                 </button>

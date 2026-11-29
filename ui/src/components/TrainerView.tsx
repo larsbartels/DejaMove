@@ -15,32 +15,83 @@ import type {
 interface TrainerViewProps {
   segments: VariantSegment[];
   initialSegmentId: string | null;
+  initialTrainSide?: Side | null;
   resumedSession?: TrainingSessionState | null;
   onRefresh: () => Promise<void>;
   onOpenInAnalysis: (session: TrainingSessionState, handoff: AnalysisHandoff) => void;
 }
 
+interface TrainableOption {
+  key: string;
+  segmentId: string;
+  trainSide: Side;
+  label: string;
+}
+
 export function TrainerView({
   segments,
   initialSegmentId,
+  initialTrainSide,
   resumedSession,
   onRefresh,
   onOpenInAnalysis,
 }: TrainerViewProps) {
   const [session, setSession] = useState<TrainingSessionState | null>(resumedSession ?? null);
-  const [selectedId, setSelectedId] = useState<string>(initialSegmentId ?? '');
+  const [selectedKey, setSelectedKey] = useState<string>(() =>
+    initialSegmentId ? `${initialSegmentId}:${initialTrainSide ?? 'white'}` : '',
+  );
   const [sideFilter, setSideFilter] = useState<'all' | Side>('all');
   const [wrongArrow, setWrongArrow] = useState<BoardArrow | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const turnStartMsRef = useRef<number>(performance.now());
 
+  const trainableOptions = useMemo<TrainableOption[]>(() => {
+    const opts: TrainableOption[] = [];
+    for (const s of segments) {
+      const baseName = s.displayName || s.name || 'Variant';
+      if (s.side === 'both') {
+        const w = Math.round(s.effectiveWhiteScore ?? s.whiteStats?.score ?? s.stats.score);
+        const b = Math.round(s.effectiveBlackScore ?? s.blackStats?.score ?? 0);
+        opts.push({
+          key: `${s.id}:white`,
+          segmentId: s.id,
+          trainSide: 'white',
+          label: `[W] ${baseName} - White (${w}%)`,
+        });
+        opts.push({
+          key: `${s.id}:black`,
+          segmentId: s.id,
+          trainSide: 'black',
+          label: `[B] ${baseName} - Black (${b}%)`,
+        });
+      } else {
+        const score = Math.round(s.effectiveScore ?? s.stats.score);
+        opts.push({
+          key: `${s.id}:${s.side}`,
+          segmentId: s.id,
+          trainSide: s.side,
+          label: `[${s.side === 'white' ? 'W' : 'B'}] ${baseName} (${score}%)`,
+        });
+      }
+    }
+    return opts;
+  }, [segments]);
+
+  const selectedOption = useMemo(
+    () => trainableOptions.find((o) => o.key === selectedKey) ?? null,
+    [trainableOptions, selectedKey],
+  );
+
   const startSession = useCallback(
-    async (mode: 'specific' | 'smartRandom', segmentId?: string) => {
+    async (mode: 'specific' | 'smartRandom', segmentId?: string, trainSide?: Side) => {
       setErrorMsg(null);
       setWrongArrow(null);
       const params: Record<string, unknown> = { mode };
       if (mode === 'specific' && segmentId) {
         params.segmentId = segmentId;
+        if (trainSide) {
+          params.trainSide = trainSide;
+        }
       } else if (mode === 'smartRandom' && sideFilter !== 'all') {
         params.side = sideFilter;
       }
@@ -62,14 +113,17 @@ export function TrainerView({
       return;
     }
     if (initialSegmentId) {
-      setSelectedId(initialSegmentId);
-      void startSession('specific', initialSegmentId);
+      const targetSeg = segments.find((s) => s.id === initialSegmentId);
+      const resolvedKeySide: Side =
+        initialTrainSide ?? (targetSeg?.side === 'black' ? 'black' : 'white');
+      setSelectedKey(`${initialSegmentId}:${resolvedKeySide}`);
+      void startSession('specific', initialSegmentId, initialTrainSide ?? undefined);
     } else if (!session && segments.length > 0) {
       void startSession('smartRandom');
     }
-    // Only auto-start when entering Trainer or when initialSegmentId/resumedSession changes.
+    // Only auto-start when entering Trainer or when initialSegmentId/initialTrainSide/resumedSession changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialSegmentId, resumedSession]);
+  }, [initialSegmentId, initialTrainSide, resumedSession]);
 
   const handleOpenInAnalysis = async () => {
     if (!session) return;
@@ -222,20 +276,22 @@ export function TrainerView({
           <div className="form-group" style={{ marginTop: 12 }}>
             <label>
               Specific Variant
-              <select value={selectedId} onChange={(e) => setSelectedId(e.target.value)}>
+              <select value={selectedKey} onChange={(e) => setSelectedKey(e.target.value)}>
                 <option value="">Choose variant...</option>
-                {segments.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    [{s.side === 'white' ? 'W' : 'B'}] {s.displayName || s.name || 'Variant'} (
-                    {Math.round(s.effectiveScore ?? s.stats.score)}%)
+                {trainableOptions.map((opt) => (
+                  <option key={opt.key} value={opt.key}>
+                    {opt.label}
                   </option>
                 ))}
               </select>
             </label>
             <button
               type="button"
-              disabled={!selectedId}
-              onClick={() => void startSession('specific', selectedId)}
+              disabled={!selectedOption}
+              onClick={() =>
+                selectedOption &&
+                void startSession('specific', selectedOption.segmentId, selectedOption.trainSide)
+              }
             >
               Train Selected
             </button>
@@ -291,7 +347,9 @@ export function TrainerView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void startSession('specific', session.startSegmentId)}
+                      onClick={() =>
+                        void startSession('specific', session.startSegmentId, session.userSide)
+                      }
                     >
                       Retry
                     </button>

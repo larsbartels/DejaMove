@@ -1,5 +1,7 @@
 export type Side = 'white' | 'black';
 
+export type VariantSide = Side | 'both';
+
 export type GameStatus = 'ongoing' | 'check' | 'checkmate' | 'stalemate' | 'draw';
 
 export interface LegalMove {
@@ -49,7 +51,7 @@ export interface VariantSegment {
   id: string;
   name: string;
   displayName?: string;
-  side: Side;
+  side: VariantSide;
   startFen: string;
   startNormalizedFen: string;
   moves: MoveStep[];
@@ -57,7 +59,11 @@ export interface VariantSegment {
   childIds: string[];
   tags?: string[];
   stats: VariantStats;
+  whiteStats?: VariantStats;
+  blackStats?: VariantStats;
   effectiveScore?: number;
+  effectiveWhiteScore?: number;
+  effectiveBlackScore?: number;
 }
 
 export interface RepertoireListResponse {
@@ -169,7 +175,7 @@ export type PositionMatchKind = 'start' | 'interior' | 'end';
 export interface PositionMatch {
   segmentId: string;
   name: string;
-  side: Side;
+  side: VariantSide;
   plyIndex: number;
   matchKind: PositionMatchKind;
   moveSan: string;

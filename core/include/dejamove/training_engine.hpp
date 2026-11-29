@@ -103,6 +103,11 @@ struct SubmitMoveResult {
     TrainingSessionState state;
 };
 
+struct SmartRandomPick {
+    const VariantSegment* segment = nullptr;
+    Side train_side = Side::White;
+};
+
 /**
  * @brief Drives interactive opening training sessions over a RepertoireGraph.
  */
@@ -114,6 +119,13 @@ class TrainingEngine {
     [[nodiscard]] double effective_score(const VariantStats& stats, std::int64_t now_ms) const;
 
     /**
+     * @brief Selects a `(segment, train_side)` pair probabilistically, preferring lower scores.
+     */
+    [[nodiscard]] std::optional<SmartRandomPick>
+    pick_smart_random_target(const RepertoireGraph& graph, std::int64_t now_ms,
+                             std::optional<Side> side_filter, std::mt19937_64& rng) const;
+
+    /**
      * @brief Selects a segment probabilistically, preferring lower effective knowledge scores.
      */
     [[nodiscard]] const VariantSegment* pick_smart_random_segment(const RepertoireGraph& graph,
@@ -122,11 +134,12 @@ class TrainingEngine {
                                                                   std::mt19937_64& rng) const;
 
     /**
-     * @brief Starts a training session at `segment_id` and auto-plays any leading opponent moves.
+     * @brief Starts a training session at `segment_id` for `train_side` (or segment's default side)
+     *        and auto-plays any leading opponent moves.
      */
-    std::optional<TrainingSessionState> start_session(const RepertoireGraph& graph,
-                                                      std::string_view segment_id,
-                                                      std::mt19937_64& rng) const;
+    std::optional<TrainingSessionState>
+    start_session(const RepertoireGraph& graph, std::string_view segment_id, std::mt19937_64& rng,
+                  std::optional<Side> train_side = std::nullopt) const;
 
     /**
      * @brief Submits the user's move. Updates `graph` stats automatically if the line finishes.

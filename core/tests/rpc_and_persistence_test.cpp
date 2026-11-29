@@ -397,3 +397,104 @@ TEST_CASE("RpcServer supports exportJson, mergeJson, and importJson", "[rpc]") {
     REQUIRE(list_after_import["result"]["segments"].size() == 1);
     REQUIRE(list_after_import["result"]["segments"][0]["name"] == "Caro-Kann");
 }
+
+TEST_CASE("Persistence and RPC support both-sides variants with independent white and black stats",
+          "[rpc][persistence]") {
+    RpcServer server;
+
+    const auto add_res = nlohmann::json::parse(server.handle_line(
+        R"({"jsonrpc":"2.0","id":1,"method":"repertoire.addVariant","params":{"name":"Symmetrical","side":"both","moves":["e4","e5"]}})"));
+    REQUIRE(add_res["result"]["ok"] == true);
+    const std::string seg_id = add_res["result"]["segmentId"];
+
+    const auto start_w = nlohmann::json::parse(server.handle_line(nlohmann::json{
+        {"jsonrpc", "2.0"},
+        {"id", 2},
+        {"method", "training.start"},
+        {"params", {{"mode", "specific"}, {"segmentId", seg_id}, {"trainSide", "white"}}}}
+                                                                      .dump()));
+    REQUIRE(start_w["result"]["ok"] == true);
+    REQUIRE(start_w["result"]["session"]["userSide"] == "white");
+    REQUIRE(start_w["result"]["session"]["currentSegmentName"] == "Symmetrical - White");
+
+    const auto submit_w = nlohmann::json::parse(server.handle_line(
+        R"({"jsonrpc":"2.0","id":3,"method":"training.submitMove","params":{"move":"e4","elapsedMs":1000}})"));
+    REQUIRE(submit_w["result"]["accepted"] == true);
+    REQUIRE(submit_w["result"]["session"]["completed"] == true);
+    REQUIRE(submit_w["result"]["session"]["scoreDeltas"][0]["name"] == "Symmetrical - White");
+
+    const auto scores = nlohmann::json::parse(
+        server.handle_line(R"({"jsonrpc":"2.0","id":4,"method":"training.listWithScores"})"));
+    REQUIRE(scores["result"]["segments"].size() == 1);
+    const auto& seg = scores["result"]["segments"][0];
+    REQUIRE(seg["side"] == "both");
+    REQUIRE(seg["whiteStats"]["attempts"] == 1);
+    REQUIRE(seg["blackStats"]["attempts"] == 0);
+    REQUIRE(seg["effectiveWhiteScore"].get<double>() > 0.0);
+    REQUIRE(seg["effectiveBlackScore"].get<double>() == 0.0);
+
+    // Persistence round-trip preserves side == "both" and both stat objects
+    const auto tmp_path = std::filesystem::temp_directory_path() / "dejamove_both_sides_test.json";
+    std::filesystem::remove(tmp_path);
+    REQUIRE(nlohmann::json::parse(server.handle_line(nlohmann::json{
+                {"jsonrpc", "2.0"},
+                {"id", 5},
+                {"method", "repertoire.save"},
+                {"params",
+                 {{"path", tmp_path.string()}}}}.dump()))["result"]["ok"] == true);
+
+    RpcServer reloaded;
+    REQUIRE(nlohmann::json::parse(reloaded.handle_line(nlohmann::json{
+                {"jsonrpc", "2.0"},
+                {"id", 6},
+                {"method", "repertoire.load"},
+                {"params", {{"path", tmp_path.string()}}}}.dump()))["result"]["ok"] == true);
+    std::filesystem::remove(tmp_path);
+
+    const auto reloaded_scores = nlohmann::json::parse(
+        reloaded.handle_line(R"({"jsonrpc":"2.0","id":7,"method":"training.listWithScores"})"));
+    REQUIRE(reloaded_scores["result"]["segments"][0]["side"] == "both");
+    REQUIRE(reloaded_scores["result"]["segments"][0]["whiteStats"]["attempts"] == 1);
+    REQUIRE(reloaded_scores["result"]["segments"][0]["blackStats"]["attempts"] == 0);
+
+    // Switching side via repertoire.setSide succeeds and rejects invalid sides
+    REQUIRE(nlohmann::json::parse(reloaded.handle_line(nlohmann::json{
+                {"jsonrpc", "2.0"},
+                {"id", 8},
+                {"method", "repertoire.setSide"},
+                {"params",
+                 {{"id", seg_id}, {"side", "invalid"}}}}.dump()))["result"]["ok"] == false);
+    REQUIRE(nlohmann::json::parse(reloaded.handle_line(nlohmann::json{
+                {"jsonrpc", "2.0"},
+                {"id", 9},
+                {"method", "repertoire.setSide"},
+                {"params",
+                 {{"id", seg_id}, {"side", "white"}}}}.dump()))["result"]["ok"] == true);
+
+    // Smart merge keeps newest white & black stats independently for Both-sides variants
+    RepertoireGraph both_local;
+    const auto bl = both_local.add_variant("Shared", dejamove::VariantSide::Both,
+                                           ChessBoard().fen(), {{"c4"}, {"c5"}});
+    both_local.find_segment_mut(bl.segment_id)->stats.score = 90.0;
+    both_local.find_segment_mut(bl.segment_id)->stats.attempts = 3;
+    both_local.find_segment_mut(bl.segment_id)->stats.last_practiced_ms = 5000;
+    both_local.find_segment_mut(bl.segment_id)->black_stats.score = 10.0;
+    both_local.find_segment_mut(bl.segment_id)->black_stats.attempts = 1;
+    both_local.find_segment_mut(bl.segment_id)->black_stats.last_practiced_ms = 1000;
+
+    RepertoireGraph both_remote;
+    const auto br = both_remote.add_variant("Shared", dejamove::VariantSide::Both,
+                                            ChessBoard().fen(), {{"c4"}, {"c5"}});
+    both_remote.find_segment_mut(br.segment_id)->stats.score = 20.0;
+    both_remote.find_segment_mut(br.segment_id)->stats.attempts = 1;
+    both_remote.find_segment_mut(br.segment_id)->stats.last_practiced_ms = 1000;
+    both_remote.find_segment_mut(br.segment_id)->black_stats.score = 85.0;
+    both_remote.find_segment_mut(br.segment_id)->black_stats.attempts = 4;
+    both_remote.find_segment_mut(br.segment_id)->black_stats.last_practiced_ms = 6000;
+
+    const auto both_merged = dejamove::merge_repertoires(both_local, both_remote);
+    const auto* bm_seg = both_merged.merged.find_segment(bl.segment_id);
+    REQUIRE(bm_seg != nullptr);
+    REQUIRE(bm_seg->stats_for(Side::White).score == 90.0);
+    REQUIRE(bm_seg->stats_for(Side::Black).score == 85.0);
+}

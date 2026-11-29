@@ -134,6 +134,13 @@ AddVariantResult RepertoireGraph::add_variant(std::string name, Side side,
                                               std::string_view start_fen,
                                               const std::vector<MoveInput>& moves,
                                               const std::vector<std::string>& tags) {
+    return add_variant(std::move(name), to_variant_side(side), start_fen, moves, tags);
+}
+
+AddVariantResult RepertoireGraph::add_variant(std::string name, VariantSide side,
+                                              std::string_view start_fen,
+                                              const std::vector<MoveInput>& moves,
+                                              const std::vector<std::string>& tags) {
     std::string err;
     auto steps_opt = build_move_steps(start_fen, moves, err);
     if (!steps_opt.has_value()) {
@@ -194,7 +201,8 @@ AddVariantResult RepertoireGraph::add_variant(std::string name, Side side,
             std::string next_child;
             for (const auto& cid : seg.child_ids) {
                 const auto& child = segments_.at(cid);
-                if (!child.moves.empty() && child.moves[0].uci == steps[step_idx].uci) {
+                if (child.side == side && !child.moves.empty() &&
+                    child.moves[0].uci == steps[step_idx].uci) {
                     next_child = cid;
                     break;
                 }
@@ -388,7 +396,7 @@ void RepertoireGraph::reconcile_links() {
                 continue;
             }
             auto& child = segments_.at(child_id);
-            if (parent.side != child.side) {
+            if (!variant_sides_compatible(parent.side, child.side)) {
                 continue;
             }
             if (has_path(child_id, parent_id)) {
@@ -408,9 +416,9 @@ LinkResult RepertoireGraph::link_parent_child(std::string_view parent_id,
         return LinkResult{.ok = false, .error = "Parent or child segment not found."};
     }
 
-    if (pit->second.side != cit->second.side) {
+    if (!variant_sides_compatible(pit->second.side, cit->second.side)) {
         return LinkResult{.ok = false,
-                          .error = "Parent and child segments must belong to the same side."};
+                          .error = "Parent and child segments must have compatible sides."};
     }
 
     if (parent_id == child_id || has_path(child_id, parent_id)) {
@@ -436,6 +444,33 @@ bool RepertoireGraph::rename_variant(std::string_view segment_id, std::string ne
         return false;
     }
     seg->name = trim_copy(new_name);
+    return true;
+}
+
+bool RepertoireGraph::set_side(std::string_view segment_id, VariantSide new_side) {
+    auto* seg = find_segment_mut(segment_id);
+    if (!seg) {
+        return false;
+    }
+    if (seg->side == new_side) {
+        return true;
+    }
+
+    const VariantSide old_side = seg->side;
+    if (old_side == VariantSide::Black && new_side == VariantSide::Both) {
+        seg->black_stats = seg->stats;
+        seg->stats = VariantStats{};
+    } else if (old_side == VariantSide::Both && new_side == VariantSide::Black) {
+        seg->stats = seg->black_stats;
+        seg->black_stats = VariantStats{};
+    } else if (old_side == VariantSide::White && new_side == VariantSide::Both) {
+        seg->black_stats = VariantStats{};
+    } else if (old_side == VariantSide::Both && new_side == VariantSide::White) {
+        seg->black_stats = VariantStats{};
+    }
+
+    seg->side = new_side;
+    reconcile_links();
     return true;
 }
 

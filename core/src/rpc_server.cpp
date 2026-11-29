@@ -10,6 +10,31 @@ namespace dejamove {
 
 namespace {
 
+std::optional<VariantSide> parse_variant_side(std::string_view s) {
+    if (s == "white") {
+        return VariantSide::White;
+    }
+    if (s == "black") {
+        return VariantSide::Black;
+    }
+    if (s == "both") {
+        return VariantSide::Both;
+    }
+    return std::nullopt;
+}
+
+std::string variant_side_to_string(VariantSide side) {
+    switch (side) {
+    case VariantSide::White:
+        return "white";
+    case VariantSide::Black:
+        return "black";
+    case VariantSide::Both:
+        return "both";
+    }
+    return "white";
+}
+
 std::string status_to_string(GameStatus status) {
     switch (status) {
     case GameStatus::Ongoing:
@@ -156,7 +181,8 @@ nlohmann::json session_state_json(const TrainingSessionState& s, const Repertoir
         {"awaitingMistakeAdvance", s.awaiting_mistake_advance},
         {"startSegmentId", s.start_segment_id},
         {"currentSegmentId", s.current_segment_id},
-        {"currentSegmentName", cur_seg ? graph.display_name(cur_seg->id) : ""},
+        {"currentSegmentName",
+         cur_seg ? format_training_variant_name(graph, cur_seg->id, s.user_side) : ""},
         {"userSide", s.user_side == Side::White ? "white" : "black"},
         {"startFen", s.start_fen},
         {"currentFen", s.current_fen},
@@ -267,7 +293,7 @@ nlohmann::json RpcServer::dispatch_method(std::string_view method, const nlohman
     if (method == "repertoire.addVariant") {
         const std::string name = params.value("name", "");
         const std::string side_str = params.value("side", "white");
-        const Side side = (side_str == "black") ? Side::Black : Side::White;
+        const VariantSide side = parse_variant_side(side_str).value_or(VariantSide::White);
         const std::string start_fen = params.value("startFen", ChessBoard().fen());
         const auto inputs = parse_move_inputs(params.value("moves", nlohmann::json::array()));
         const auto tags = parse_tags(params.value("tags", nlohmann::json::array()));
@@ -318,6 +344,18 @@ nlohmann::json RpcServer::dispatch_method(std::string_view method, const nlohman
     if (method == "repertoire.renameVariant") {
         const bool ok =
             repertoire_.rename_variant(params.value("id", ""), params.value("name", ""));
+        if (ok) {
+            auto_save_if_configured();
+        }
+        return nlohmann::json{{"ok", ok}};
+    }
+
+    if (method == "repertoire.setSide") {
+        const auto side_opt = parse_variant_side(params.value("side", ""));
+        if (!side_opt.has_value()) {
+            return nlohmann::json{{"ok", false}, {"error", "Invalid side value."}};
+        }
+        const bool ok = repertoire_.set_side(params.value("id", ""), *side_opt);
         if (ok) {
             auto_save_if_configured();
         }
@@ -432,12 +470,20 @@ nlohmann::json RpcServer::dispatch_method(std::string_view method, const nlohman
         for (const auto& m : repertoire_.find_positions_by_fen(board->normalized_fen())) {
             double eff_score = 0.0;
             if (const auto* seg = repertoire_.find_segment(m.segment_id)) {
-                eff_score = training_engine_.effective_score(seg->stats, now_ms);
+                if (seg->side == VariantSide::Both) {
+                    const double w =
+                        training_engine_.effective_score(seg->stats_for(Side::White), now_ms);
+                    const double b =
+                        training_engine_.effective_score(seg->stats_for(Side::Black), now_ms);
+                    eff_score = (w + b) * 0.5;
+                } else {
+                    eff_score = training_engine_.effective_score(seg->stats, now_ms);
+                }
             }
             matches_arr.push_back(nlohmann::json{
                 {"segmentId", m.segment_id},
                 {"name", m.segment_name},
-                {"side", m.side == Side::White ? "white" : "black"},
+                {"side", variant_side_to_string(m.side)},
                 {"plyIndex", m.ply_index},
                 {"matchKind", match_kind_to_string(m.match_kind)},
                 {"moveSan", m.move_san},
@@ -524,7 +570,18 @@ nlohmann::json RpcServer::dispatch_method(std::string_view method, const nlohman
         for (auto& seg_json : out["segments"]) {
             const std::string id = seg_json.value("id", "");
             if (const auto* seg = repertoire_.find_segment(id)) {
-                seg_json["effectiveScore"] = training_engine_.effective_score(seg->stats, now_ms);
+                if (seg->side == VariantSide::Both) {
+                    const double w =
+                        training_engine_.effective_score(seg->stats_for(Side::White), now_ms);
+                    const double b =
+                        training_engine_.effective_score(seg->stats_for(Side::Black), now_ms);
+                    seg_json["effectiveWhiteScore"] = w;
+                    seg_json["effectiveBlackScore"] = b;
+                    seg_json["effectiveScore"] = (w + b) * 0.5;
+                } else {
+                    seg_json["effectiveScore"] =
+                        training_engine_.effective_score(seg->stats, now_ms);
+                }
             }
         }
         return out;
@@ -534,6 +591,15 @@ nlohmann::json RpcServer::dispatch_method(std::string_view method, const nlohman
         const std::int64_t now_ms = params.value("nowMs", current_epoch_ms());
         const std::string mode = params.value("mode", "specific");
         std::string segment_id = params.value("segmentId", "");
+        std::optional<Side> train_side;
+        if (params.contains("trainSide") && params["trainSide"].is_string()) {
+            const std::string ts = params["trainSide"].get<std::string>();
+            if (ts == "white") {
+                train_side = Side::White;
+            } else if (ts == "black") {
+                train_side = Side::Black;
+            }
+        }
 
         if (mode == "smartRandom" || segment_id.empty()) {
             std::optional<Side> side_filter;
@@ -545,15 +611,17 @@ nlohmann::json RpcServer::dispatch_method(std::string_view method, const nlohman
                     side_filter = Side::Black;
                 }
             }
-            const auto* picked =
-                training_engine_.pick_smart_random_segment(repertoire_, now_ms, side_filter, rng_);
-            if (!picked) {
+            const auto picked =
+                training_engine_.pick_smart_random_target(repertoire_, now_ms, side_filter, rng_);
+            if (!picked.has_value()) {
                 return nlohmann::json{{"ok", false}, {"error", "No trainable variants found."}};
             }
-            segment_id = picked->id;
+            segment_id = picked->segment->id;
+            train_side = picked->train_side;
         }
 
-        auto session_opt = training_engine_.start_session(repertoire_, segment_id, rng_);
+        auto session_opt =
+            training_engine_.start_session(repertoire_, segment_id, rng_, train_side);
         if (!session_opt.has_value()) {
             return nlohmann::json{{"ok", false}, {"error", "Failed to start training session."}};
         }

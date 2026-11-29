@@ -67,33 +67,46 @@ double TrainingEngine::effective_score(const VariantStats& stats, std::int64_t n
     return scoring_->effective_score(stats, now_ms);
 }
 
-const VariantSegment* TrainingEngine::pick_smart_random_segment(const RepertoireGraph& graph,
-                                                                std::int64_t now_ms,
-                                                                std::optional<Side> side_filter,
-                                                                std::mt19937_64& rng) const {
-    std::vector<const VariantSegment*> candidates;
+std::optional<SmartRandomPick>
+TrainingEngine::pick_smart_random_target(const RepertoireGraph& graph, std::int64_t now_ms,
+                                         std::optional<Side> side_filter,
+                                         std::mt19937_64& rng) const {
+    std::vector<SmartRandomPick> candidates;
     std::vector<double> weights;
 
     for (const VariantSegment* seg : graph.all_segments()) {
         if (seg->moves.empty()) {
             continue;
         }
-        if (side_filter.has_value() && seg->side != *side_filter) {
-            continue;
+        for (const Side s : {Side::White, Side::Black}) {
+            if (!variant_trains_side(seg->side, s)) {
+                continue;
+            }
+            if (side_filter.has_value() && *side_filter != s) {
+                continue;
+            }
+            const double eff = effective_score(seg->stats_for(s), now_ms);
+            const double deficit = std::max(0.0, 100.0 - eff);
+            const double weight = (deficit * deficit) + 5.0;
+            candidates.push_back(SmartRandomPick{.segment = seg, .train_side = s});
+            weights.push_back(weight);
         }
-        const double eff = effective_score(seg->stats, now_ms);
-        const double deficit = std::max(0.0, 100.0 - eff);
-        const double weight = (deficit * deficit) + 5.0;
-        candidates.push_back(seg);
-        weights.push_back(weight);
     }
 
     if (candidates.empty()) {
-        return nullptr;
+        return std::nullopt;
     }
 
     std::discrete_distribution<std::size_t> dist(weights.begin(), weights.end());
     return candidates[dist(rng)];
+}
+
+const VariantSegment* TrainingEngine::pick_smart_random_segment(const RepertoireGraph& graph,
+                                                                std::int64_t now_ms,
+                                                                std::optional<Side> side_filter,
+                                                                std::mt19937_64& rng) const {
+    const auto picked = pick_smart_random_target(graph, now_ms, side_filter, rng);
+    return picked.has_value() ? picked->segment : nullptr;
 }
 
 std::vector<TrainingEngine::NextStepCandidate>
@@ -116,7 +129,7 @@ TrainingEngine::next_candidates(const RepertoireGraph& graph,
 
     for (const auto& cid : seg->child_ids) {
         const auto* child = graph.find_segment(cid);
-        if (child && !child->moves.empty()) {
+        if (child && !child->moves.empty() && variant_trains_side(child->side, session.user_side)) {
             out.push_back(NextStepCandidate{
                 .segment_id = child->id,
                 .ply_index = 0,
@@ -194,37 +207,46 @@ void TrainingEngine::finalize_session(RepertoireGraph& graph, TrainingSessionSta
         if (!seg) {
             continue;
         }
-        const double prev_eff = scoring_->effective_score(seg->stats, now_ms);
+        VariantStats& stats_ref = seg->stats_for_mut(session.user_side);
+        const double prev_eff = scoring_->effective_score(stats_ref, now_ms);
         const double avg_ms = visit.user_moves > 0 ? static_cast<double>(visit.total_user_ms) /
                                                          static_cast<double>(visit.user_moves)
                                                    : 0.0;
         const bool passed = !visit.failed;
-        seg->stats = scoring_->update_stats(seg->stats, passed, avg_ms, now_ms);
+        stats_ref = scoring_->update_stats(stats_ref, passed, avg_ms, now_ms);
 
         session.score_deltas.push_back(SegmentScoreDelta{
             .segment_id = seg->id,
-            .name = graph.display_name(seg->id),
+            .name = format_training_variant_name(graph, seg->id, session.user_side),
             .passed = passed,
             .previous_score = prev_eff,
-            .new_score = seg->stats.score,
+            .new_score = stats_ref.score,
         });
     }
 }
 
-std::optional<TrainingSessionState> TrainingEngine::start_session(const RepertoireGraph& graph,
-                                                                  std::string_view segment_id,
-                                                                  std::mt19937_64& rng) const {
+std::optional<TrainingSessionState>
+TrainingEngine::start_session(const RepertoireGraph& graph, std::string_view segment_id,
+                              std::mt19937_64& rng, std::optional<Side> train_side) const {
     const auto* seg = graph.find_segment(segment_id);
     if (!seg || seg->moves.empty()) {
         return std::nullopt;
     }
+
+    if (train_side.has_value() && !variant_trains_side(seg->side, *train_side)) {
+        return std::nullopt;
+    }
+
+    const Side resolved_side = train_side.has_value()
+                                   ? *train_side
+                                   : (seg->side == VariantSide::Black ? Side::Black : Side::White);
 
     TrainingSessionState session;
     session.active = true;
     session.start_segment_id = seg->id;
     session.current_segment_id = seg->id;
     session.current_ply_index = 0;
-    session.user_side = seg->side;
+    session.user_side = resolved_side;
     session.start_fen = seg->start_fen;
     session.current_fen = seg->start_fen;
     ensure_visit(session, seg->id);

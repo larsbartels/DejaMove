@@ -64,7 +64,7 @@ The system should be structured into six loosely coupled modules communicating v
 
 #### Variant Structure
 
-- **Perspective:** Each variant is defined for either **White** or **Black**.
+- **Perspective:** Each variant is defined for **White**, **Black**, or **Both** (editable after creation).
 - **Starting Position:**
   - Can start from the standard initial chess position or any **custom board position** built via the GUI (board editor: place/remove pieces, set side to move, castling rights, en passant).
 - **Flexible Depth & Branching:**
@@ -77,7 +77,7 @@ The system should be structured into six loosely coupled modules communicating v
 #### GUI-Based Creation & Editing
 
 - Users create and edit variants directly on the GUI board:
-  1. Choose side (White / Black) and starting position (default or custom setup).
+  1. Choose side (White / Black / Both) and starting position (default or custom setup).
   2. Play moves step-by-step on the board to record a new variant, **extend** an existing variant in-place, or **branch** from any interior ply.
   3. **Truncate** an existing variant after any selected ply, edit names (or clear them to use fallback naming), edit move descriptions, add/remove tags, and **delete** variants with inline confirmation.
 - **FEN Position Search & Import:** Paste any 4-field or 6-field FEN to find all variants containing that position (matching start, interior, and leaf positions regardless of move clocks), jump directly to the matching ply in the Editor, or create a new variant / open Analysis from an unmatched FEN.
@@ -91,7 +91,7 @@ The system should be structured into six loosely coupled modules communicating v
     - Child variant 2: `E -> G`
   - After `A -> B`, both `C` and `E` are valid continuations in the repertoire.
 - **Automatic Position-Based Linking & Multiple Parents (Transpositions):**
-  - Parent → child links are maintained **automatically solely by board position and side**: whenever two segments on the same side share `end_normalized_fen == start_normalized_fen`, they are linked as parent → child (multiple parents per child supported for transpositions); variants whose positions no longer match (for example after extending or truncating) are unlinked automatically.
+  - Parent → child links are maintained **automatically solely by board position and compatible side**: whenever two segments on compatible sides (same side or involving **Both**) share `end_normalized_fen == start_normalized_fen`, they are linked as parent → child (multiple parents per child supported for transpositions); variants whose positions or sides no longer match (for example after extending, truncating, or changing side) are unlinked automatically.
   - The repertoire is therefore a **Directed Acyclic Graph (DAG)** of variant segments rather than a strict tree.
   - **Cycle Prevention:** Cycle-creating edges are automatically excluded during link reconciliation.
   - **Path-Independent Identity:** `Child` maintains its own identity, name, move descriptions, and knowledge score regardless of which parent led into it.
@@ -122,14 +122,14 @@ The system should be structured into six loosely coupled modules communicating v
 #### Knowledge Score & Scheduling
 
 - **Per-Variant Knowledge Score:**
-  - Each variant (including each child variant) maintains its own knowledge score and training metadata (`lastPracticedAt`, `attempts`, `streak`, etc.).
-  - **Path-Scoped Updates:** Completing `A -> B -> C -> D` updates the scores for `A -> B` and `C -> D`, while leaving sibling `E -> G` (and any other unvisited parent of `C -> D`) untouched.
+  - Each variant (including each child variant) maintains its own knowledge score and training metadata (`lastPracticedAt`, `attempts`, `streak`, etc.). Variants defined for **Both** sides maintain **independent White and Black training statistics** and split into `[variant] - White` and `[variant] - Black` during training.
+  - **Path-Scoped Updates:** Completing `A -> B -> C -> D` updates the scores for `A -> B` and `C -> D` (for the active trained side), while leaving sibling `E -> G` (and the opposite side of a **Both** variant, or any unvisited parent of `C -> D`) untouched.
   - **Success:** Increases the knowledge score. Solving moves **quickly** (measured per move of the variant) awards a larger score increase than slow/hesitant solves.
   - **Failure:** Decreases the knowledge score.
   - **Time Decay:** Knowledge scores decay slowly over time when a variant is not practiced (computed dynamically or via elapsed time since last practice).
 - **Training Selection Modes:**
-  - **Manual Selection:** User picks a specific variant (or child variant) to train.
-  - **Smart Random Mode:** Selects variants/positions probabilistically, strongly preferring those with a **low current knowledge score** (accounting for time decay).
+  - **Manual Selection:** User picks a specific variant (or child variant), selecting `[variant] - White` or `[variant] - Black` separately for **Both**-sides variants. During a session, branching continuations only follow child variants compatible with the trained side.
+  - **Smart Random Mode:** Selects `(variant, side)` training targets probabilistically, strongly preferring those with a **low current knowledge score** (accounting for time decay) and evaluating White/Black scores independently for **Both**-sides variants.
 
 ---
 

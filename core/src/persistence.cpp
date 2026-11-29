@@ -11,16 +11,27 @@ namespace dejamove {
 
 namespace {
 
-std::string side_to_string(Side side) {
-    return side == Side::White ? "white" : "black";
+std::string side_to_string(VariantSide side) {
+    switch (side) {
+    case VariantSide::White:
+        return "white";
+    case VariantSide::Black:
+        return "black";
+    case VariantSide::Both:
+        return "both";
+    }
+    return "white";
 }
 
-std::optional<Side> string_to_side(std::string_view s) {
+std::optional<VariantSide> string_to_side(std::string_view s) {
     if (s == "white") {
-        return Side::White;
+        return VariantSide::White;
     }
     if (s == "black") {
-        return Side::Black;
+        return VariantSide::Black;
+    }
+    if (s == "both") {
+        return VariantSide::Both;
     }
     return std::nullopt;
 }
@@ -62,6 +73,22 @@ std::uint64_t parse_numeric_id(std::string_view id) {
     return val;
 }
 
+VariantStats deserialize_stats(const nlohmann::json& st) {
+    VariantStats stats;
+    stats.score = st.value("score", 0.0);
+    stats.attempts = st.value("attempts", std::uint32_t{0});
+    stats.successes = st.value("successes", std::uint32_t{0});
+    stats.streak = st.value("streak", std::uint32_t{0});
+    stats.last_practiced_ms = st.value("lastPracticedMs", std::int64_t{0});
+    return stats;
+}
+
+bool is_remote_stats_newer(const VariantStats& local_stats, const VariantStats& remote_stats) {
+    return remote_stats.last_practiced_ms > local_stats.last_practiced_ms ||
+           (remote_stats.last_practiced_ms == local_stats.last_practiced_ms &&
+            remote_stats.attempts > local_stats.attempts);
+}
+
 nlohmann::json serialize_step(const MoveStep& step) {
     return nlohmann::json{
         {"uci", step.uci},
@@ -91,7 +118,7 @@ nlohmann::json serialize_repertoire(const RepertoireGraph& graph) {
         for (const auto& step : seg->moves) {
             moves_json.push_back(serialize_step(step));
         }
-        segments_json.push_back(nlohmann::json{
+        nlohmann::json seg_json{
             {"id", seg->id},
             {"name", seg->name},
             {"displayName", graph.display_name(seg->id)},
@@ -103,7 +130,12 @@ nlohmann::json serialize_repertoire(const RepertoireGraph& graph) {
             {"childIds", seg->child_ids},
             {"tags", seg->tags},
             {"stats", serialize_stats(seg->stats)},
-        });
+        };
+        if (seg->side == VariantSide::Both) {
+            seg_json["whiteStats"] = serialize_stats(seg->stats);
+            seg_json["blackStats"] = serialize_stats(seg->black_stats);
+        }
+        segments_json.push_back(std::move(seg_json));
     }
 
     return nlohmann::json{
@@ -164,13 +196,13 @@ bool deserialize_repertoire(const nlohmann::json& j, RepertoireGraph& out, std::
         if (sj.contains("tags") && sj["tags"].is_array()) {
             seg.tags = sj["tags"].get<std::vector<std::string>>();
         }
-        if (sj.contains("stats") && sj["stats"].is_object()) {
-            const auto& st = sj["stats"];
-            seg.stats.score = st.value("score", 0.0);
-            seg.stats.attempts = st.value("attempts", std::uint32_t{0});
-            seg.stats.successes = st.value("successes", std::uint32_t{0});
-            seg.stats.streak = st.value("streak", std::uint32_t{0});
-            seg.stats.last_practiced_ms = st.value("lastPracticedMs", std::int64_t{0});
+        if (sj.contains("whiteStats") && sj["whiteStats"].is_object()) {
+            seg.stats = deserialize_stats(sj["whiteStats"]);
+        } else if (sj.contains("stats") && sj["stats"].is_object()) {
+            seg.stats = deserialize_stats(sj["stats"]);
+        }
+        if (sj.contains("blackStats") && sj["blackStats"].is_object()) {
+            seg.black_stats = deserialize_stats(sj["blackStats"]);
         }
         temp.insert_raw_segment(std::move(seg));
     }
@@ -205,10 +237,13 @@ MergeResult merge_repertoires(const RepertoireGraph& local, const RepertoireGrap
             remote_to_merged_id.emplace(r_seg->id, local_seg.id);
 
             bool changed = false;
-            if (r_seg->stats.last_practiced_ms > local_seg.stats.last_practiced_ms ||
-                (r_seg->stats.last_practiced_ms == local_seg.stats.last_practiced_ms &&
-                 r_seg->stats.attempts > local_seg.stats.attempts)) {
+            if (is_remote_stats_newer(local_seg.stats, r_seg->stats)) {
                 local_seg.stats = r_seg->stats;
+                changed = true;
+            }
+            if (local_seg.side == VariantSide::Both &&
+                is_remote_stats_newer(local_seg.black_stats, r_seg->black_stats)) {
+                local_seg.black_stats = r_seg->black_stats;
                 changed = true;
             }
             if (local_seg.name.empty() && !r_seg->name.empty()) {

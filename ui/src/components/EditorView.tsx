@@ -12,13 +12,14 @@ import type {
   PositionMatch,
   Side,
   VariantSegment,
+  VariantSide,
 } from '../types';
 
 interface EditorViewProps {
   segments: VariantSegment[];
   targetLocation?: EditorTargetLocation | null;
   onRefresh: () => Promise<void>;
-  onTrainVariant: (segmentId: string) => void;
+  onTrainVariant: (segmentId: string, trainSide?: Side) => void;
   onOpenFenInAnalysis: (fen: string) => void;
 }
 
@@ -30,6 +31,25 @@ function formatMatchLocation(m: PositionMatch): string {
 
 function getVariantLabel(seg: VariantSegment): string {
   return seg.displayName || seg.name || 'Variant';
+}
+
+function formatSideBadge(side: VariantSide): string {
+  if (side === 'white') return 'W';
+  if (side === 'black') return 'B';
+  return 'W/B';
+}
+
+function boardOrientationFor(side: VariantSide): Side {
+  return side === 'black' ? 'black' : 'white';
+}
+
+function formatVariantScoreSummary(seg: VariantSegment): string {
+  if (seg.side === 'both') {
+    const w = Math.round(seg.effectiveWhiteScore ?? seg.whiteStats?.score ?? seg.stats.score);
+    const b = Math.round(seg.effectiveBlackScore ?? seg.blackStats?.score ?? 0);
+    return `W ${w}% · B ${b}%`;
+  }
+  return `${Math.round(seg.effectiveScore ?? seg.stats.score)}%`;
 }
 
 interface EditorPly {
@@ -59,7 +79,7 @@ export function EditorView({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [draftName, setDraftName] = useState('');
-  const [draftSide, setDraftSide] = useState<Side>('white');
+  const [draftSide, setDraftSide] = useState<VariantSide>('white');
   const [draftTags, setDraftTags] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState('');
   const [orientation, setOrientation] = useState<Side>('white');
@@ -162,7 +182,7 @@ export function EditorView({
           : plies.length - 1;
       setHistory(plies);
       setCursor(nextCursor);
-      setOrientation(seg.side);
+      setOrientation(boardOrientationFor(seg.side));
       setDraftName(seg.name);
       setDraftSide(seg.side);
       setDraftTags(seg.tags ?? []);
@@ -326,7 +346,7 @@ export function EditorView({
     setDraftSide(selectedSegment.side);
     setDraftTags(selectedSegment.tags ?? []);
     setTagInput('');
-    setOrientation(selectedSegment.side);
+    setOrientation(boardOrientationFor(selectedSegment.side));
     setErrorMsg(null);
     setStatusMsg('Play the new branch moves on the board, then click Save Branch.');
     await loadBoardAtFen(branchFen);
@@ -346,7 +366,7 @@ export function EditorView({
     setDraftSide(selectedSegment.side);
     setDraftTags(selectedSegment.tags ?? []);
     setTagInput('');
-    setOrientation(selectedSegment.side);
+    setOrientation(boardOrientationFor(selectedSegment.side));
     setErrorMsg(null);
     setStatusMsg('Play continuation moves on the board, then click Save Extension.');
     await loadBoardAtFen(endFen);
@@ -516,6 +536,23 @@ export function EditorView({
     setStatusMsg(trimmed ? 'Renamed.' : 'Cleared explicit name (using default display name).');
   };
 
+  const handleChangeSavedSide = async (nextSide: VariantSide) => {
+    if (!selectedSegment || nextSide === selectedSegment.side) return;
+    const res = await window.dejamove.rpc<{ ok: boolean }>('repertoire.setSide', {
+      id: selectedSegment.id,
+      side: nextSide,
+    });
+    if (!res.ok) {
+      setErrorMsg('Failed to update variant side.');
+      return;
+    }
+    setDraftSide(nextSide);
+    setOrientation(boardOrientationFor(nextSide));
+    setErrorMsg(null);
+    setStatusMsg(`Updated side to ${nextSide}.`);
+    await onRefresh();
+  };
+
   const persistTags = async (nextTags: string[]) => {
     setDraftTags(nextTags);
     if (!recordingMode && selectedSegment) {
@@ -646,9 +683,7 @@ export function EditorView({
                         onClick={() => jumpToMatch(m)}
                       >
                         <div className="variant-item-top">
-                          <span className={`side-badge ${m.side}`}>
-                            {m.side === 'white' ? 'W' : 'B'}
-                          </span>
+                          <span className={`side-badge ${m.side}`}>{formatSideBadge(m.side)}</span>
                           <span className="variant-name">{m.name}</span>
                           <span className="score-badge">{Math.round(m.effectiveScore)}%</span>
                         </div>
@@ -736,7 +771,6 @@ export function EditorView({
               <p className="muted">No variants match the current search or tag filter.</p>
             ) : (
               filteredSegments.map((seg) => {
-                const eff = Math.round(seg.effectiveScore ?? seg.stats.score);
                 const isSelected = !recordingMode && selectedSegment?.id === seg.id;
                 return (
                   <button
@@ -749,11 +783,9 @@ export function EditorView({
                     }}
                   >
                     <div className="variant-item-top">
-                      <span className={`side-badge ${seg.side}`}>
-                        {seg.side === 'white' ? 'W' : 'B'}
-                      </span>
+                      <span className={`side-badge ${seg.side}`}>{formatSideBadge(seg.side)}</span>
                       <span className="variant-name">{getVariantLabel(seg)}</span>
-                      <span className="score-badge">{eff}%</span>
+                      <span className="score-badge">{formatVariantScoreSummary(seg)}</span>
                     </div>
                     <div className="variant-item-sub">
                       <span>{seg.moves.length} plies</span>
@@ -899,13 +931,14 @@ export function EditorView({
                     <select
                       value={draftSide}
                       onChange={(e) => {
-                        const s = e.target.value as Side;
+                        const s = e.target.value as VariantSide;
                         setDraftSide(s);
-                        setOrientation(s);
+                        setOrientation(boardOrientationFor(s));
                       }}
                     >
                       <option value="white">White</option>
                       <option value="black">Black</option>
+                      <option value="both">Both</option>
                     </select>
                   </label>
                   <button type="button" onClick={() => setShowSetupModal(true)}>
@@ -942,16 +975,49 @@ export function EditorView({
             selectedSegment && (
               <div className="editor-actions">
                 <div className="form-row">
+                  <label>
+                    Side
+                    <select
+                      value={selectedSegment.side}
+                      onChange={(e) => void handleChangeSavedSide(e.target.value as VariantSide)}
+                    >
+                      <option value="white">White</option>
+                      <option value="black">Black</option>
+                      <option value="both">Both</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="form-row">
                   <button type="button" onClick={() => void handleRename()}>
                     Rename
                   </button>
-                  <button
-                    type="button"
-                    className="primary"
-                    onClick={() => onTrainVariant(selectedSegment.id)}
-                  >
-                    Train This
-                  </button>
+                  {selectedSegment.side === 'both' ? (
+                    <>
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() => onTrainVariant(selectedSegment.id, 'white')}
+                      >
+                        Train White
+                      </button>
+                      <button
+                        type="button"
+                        className="primary"
+                        onClick={() => onTrainVariant(selectedSegment.id, 'black')}
+                      >
+                        Train Black
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => onTrainVariant(selectedSegment.id)}
+                    >
+                      Train This
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="danger"

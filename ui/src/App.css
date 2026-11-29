@@ -367,6 +367,12 @@ button.danger:hover:not(:disabled) {
   border: 1px solid #59544b;
 }
 
+.side-badge.both {
+  background: #2b4434;
+  color: #d7efe0;
+  border: 1px solid #5b8c68;
+}
+
 .score-badge {
   font-size: 0.75rem;
   color: #b7d9bf;

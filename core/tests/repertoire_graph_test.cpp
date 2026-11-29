@@ -393,3 +393,50 @@ TEST_CASE("Unnamed variants derive hierarchical fallback names from their parent
     REQUIRE(graph.display_name(b1.segment_id) == "Giuoco Piano - Variant 1");
     REQUIRE(graph.display_name(b2.segment_id) == "Giuoco Piano - Variant 2");
 }
+
+TEST_CASE("Both-sides variants link compatibly and support switching sides cleanly",
+          "[repertoire_graph]") {
+    using dejamove::VariantSide;
+
+    RepertoireGraph graph;
+    const std::string init_fen = ChessBoard().fen();
+
+    const auto root = graph.add_variant("Open Game", VariantSide::Both, init_fen, {{"e4"}, {"e5"}});
+    REQUIRE(root.ok);
+
+    ChessBoard after_e4_e5;
+    REQUIRE(after_e4_e5.make_san_move("e4").has_value());
+    REQUIRE(after_e4_e5.make_san_move("e5").has_value());
+
+    const auto w_child =
+        graph.add_variant("White Fork", VariantSide::White, after_e4_e5.fen(), {{"Nf3"}, {"Nc6"}});
+    const auto b_child =
+        graph.add_variant("Black Fork", VariantSide::Black, after_e4_e5.fen(), {{"Bc4"}, {"Nf6"}});
+    REQUIRE(w_child.ok);
+    REQUIRE(b_child.ok);
+
+    const auto* root_seg = graph.find_segment(root.segment_id);
+    REQUIRE(root_seg->child_ids.size() == 2);
+    REQUIRE(contains_id(root_seg->child_ids, w_child.segment_id));
+    REQUIRE(contains_id(root_seg->child_ids, b_child.segment_id));
+
+    // Track distinct stats for Black and verify set_side migrates stats and re-links cleanly
+    auto* mut_root = graph.find_segment_mut(root.segment_id);
+    mut_root->stats.score = 80.0;
+    mut_root->stats.attempts = 3;
+    mut_root->black_stats.score = 25.0;
+    mut_root->black_stats.attempts = 2;
+
+    REQUIRE(graph.set_side(root.segment_id, VariantSide::Black));
+    REQUIRE(graph.find_segment(root.segment_id)->stats.score == 25.0);
+    REQUIRE(graph.find_segment(root.segment_id)->stats.attempts == 2);
+    REQUIRE(graph.find_segment(root.segment_id)->child_ids ==
+            std::vector<std::string>{b_child.segment_id});
+
+    // Switch back to Both -> restores Black stats to black_stats and re-links White child
+    REQUIRE(graph.set_side(root.segment_id, VariantSide::Both));
+    REQUIRE(graph.find_segment(root.segment_id)->stats.attempts == 0);
+    REQUIRE(graph.find_segment(root.segment_id)->black_stats.score == 25.0);
+    REQUIRE(graph.find_segment(root.segment_id)->child_ids.size() == 2);
+    REQUIRE_FALSE(graph.set_side("missing_id", VariantSide::White));
+}

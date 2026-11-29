@@ -12,6 +12,24 @@
 
 namespace dejamove {
 
+enum class VariantSide { White, Black, Both };
+
+[[nodiscard]] constexpr VariantSide to_variant_side(Side s) noexcept {
+    return s == Side::White ? VariantSide::White : VariantSide::Black;
+}
+
+[[nodiscard]] constexpr bool variant_trains_side(VariantSide vs, Side s) noexcept {
+    if (vs == VariantSide::Both) {
+        return true;
+    }
+    return (vs == VariantSide::White && s == Side::White) ||
+           (vs == VariantSide::Black && s == Side::Black);
+}
+
+[[nodiscard]] constexpr bool variant_sides_compatible(VariantSide a, VariantSide b) noexcept {
+    return a == VariantSide::Both || b == VariantSide::Both || a == b;
+}
+
 struct MoveStep {
     std::string uci;
     std::string san;
@@ -31,14 +49,29 @@ struct VariantStats {
 struct VariantSegment {
     std::string id;
     std::string name;
-    Side side = Side::White;
+    VariantSide side = VariantSide::White;
     std::string start_fen;
     std::string start_normalized_fen;
     std::vector<MoveStep> moves;
     std::vector<std::string> parent_ids;
     std::vector<std::string> child_ids;
     std::vector<std::string> tags;
-    VariantStats stats;
+    VariantStats stats;       // White stats (or Black stats for Black-only variants)
+    VariantStats black_stats; // Separate Black stats when side == VariantSide::Both
+
+    [[nodiscard]] const VariantStats& stats_for(Side s) const noexcept {
+        if (side == VariantSide::Both && s == Side::Black) {
+            return black_stats;
+        }
+        return stats;
+    }
+
+    [[nodiscard]] VariantStats& stats_for_mut(Side s) noexcept {
+        if (side == VariantSide::Both && s == Side::Black) {
+            return black_stats;
+        }
+        return stats;
+    }
 };
 
 struct MoveInput {
@@ -61,7 +94,7 @@ enum class PositionMatchKind { Start, Interior, End };
 struct PositionMatch {
     std::string segment_id;
     std::string segment_name;
-    Side side = Side::White;
+    VariantSide side = VariantSide::White;
     std::size_t ply_index = 0; // 0 = start_fen, 1..moves.size() = after moves[ply_index - 1]
     PositionMatchKind match_kind = PositionMatchKind::Start;
     std::string move_san;      // Empty when ply_index == 0
@@ -105,6 +138,10 @@ class RepertoireGraph {
      * or from an interior position), the existing segment is automatically split at the
      * divergence point into a shared parent and child branches.
      */
+    AddVariantResult add_variant(std::string name, VariantSide side, std::string_view start_fen,
+                                 const std::vector<MoveInput>& moves,
+                                 const std::vector<std::string>& tags = {});
+
     AddVariantResult add_variant(std::string name, Side side, std::string_view start_fen,
                                  const std::vector<MoveInput>& moves,
                                  const std::vector<std::string>& tags = {});
@@ -146,6 +183,7 @@ class RepertoireGraph {
     LinkResult link_parent_child(std::string_view parent_id, std::string_view child_id);
 
     bool rename_variant(std::string_view segment_id, std::string new_name);
+    bool set_side(std::string_view segment_id, VariantSide new_side);
     bool set_tags(std::string_view segment_id, const std::vector<std::string>& tags);
     bool set_move_description(std::string_view segment_id, std::size_t ply_index,
                               std::string description);
@@ -213,5 +251,19 @@ class RepertoireGraph {
     std::unordered_map<std::string, VariantSegment> segments_;
     std::uint64_t next_id_ = 1;
 };
+
+[[nodiscard]] inline std::string format_training_variant_name(const RepertoireGraph& graph,
+                                                              std::string_view segment_id,
+                                                              Side train_side) {
+    const auto* seg = graph.find_segment(segment_id);
+    if (!seg) {
+        return "";
+    }
+    std::string label = graph.display_name(segment_id);
+    if (seg->side == VariantSide::Both) {
+        label += (train_side == Side::White ? " - White" : " - Black");
+    }
+    return label;
+}
 
 } // namespace dejamove

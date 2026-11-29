@@ -1,0 +1,2 @@
+#!/usr/bin/env sh
+node scripts/update-exe.mjs --hook post-merge

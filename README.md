@@ -33,6 +33,7 @@ npm --prefix ui install
 
 - **`pre-commit`**: Checks C++ formatting (`clang-format`), JS/TS/JSON/CSS/MD formatting (`prettier`), and TypeScript linting (`eslint`) on staged files.
 - **`pre-push`**: Runs C++ unit tests (`ctest` when `core/build` exists) and UI typecheck/lint (when `ui/` exists).
+- **`post-merge` / `post-checkout` / `post-rewrite`**: Automatically rebuilds the standalone portable executable (`ui/release/DejaMove 0.1.0.exe`) via `scripts/update-exe.mjs` whenever a `git pull`, branch switch, merge, or rebase updates app source files (set `DEJAMOVE_SKIP_AUTO_BUILD=1` to skip temporarily).
 
 ### Build, Test & Run
 
@@ -67,12 +68,14 @@ make launch        # Launch the already-built app immediately (no rebuild)
 make dev           # Start hot-reload Vite + Electron dev mode
 make test          # Build Debug core and run CTest unit tests
 make package       # Build Release core and package standalone Windows app
+make update-exe    # Rebuild portable DejaMove 0.1.0.exe if commit changed
 make help          # List all available Makefile targets
 ```
 
 ### Useful Commands
 
 ```sh
+npm run update:exe    # Rebuild portable DejaMove 0.1.0.exe when HEAD changes (--force to force)
 npm run lint          # Run ESLint across the repo
 npm run format        # Format JS/TS/JSON/CSS/MD files with Prettier
 npm run format:check  # Check formatting without modifying files

@@ -9,6 +9,7 @@
     "build": "npm run build:core && npm --prefix ui run build",
     "launch": "node scripts/launch.mjs",
     "package": "npm run build:core && npm --prefix ui run package",
+    "update:exe": "node scripts/update-exe.mjs",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check ."

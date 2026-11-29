@@ -1,4 +1,4 @@
-.PHONY: help build build-core build-ui launch dev test lint format-check package clean
+.PHONY: help build build-core build-ui launch dev test lint format-check package update-exe clean
 
 help:
 	@echo DejaMove Makefile targets:
@@ -7,6 +7,7 @@ help:
 	@echo   make dev           Start Vite + Electron hot-reload dev mode
 	@echo   make test          Build Debug core and run CTest unit tests
 	@echo   make package       Build Release core and package Windows installer/portable app
+	@echo   make update-exe    Rebuild portable DejaMove 0.1.0.exe if commit changed
 	@echo   make lint          Run ESLint
 	@echo   make format-check  Run Prettier check
 	@echo   make clean         Remove built UI dist and release artifacts
@@ -39,6 +40,9 @@ format-check:
 
 package: build-core
 	npm --prefix ui run package
+
+update-exe:
+	node scripts/update-exe.mjs
 
 clean:
 	@node -e "const fs=require('fs');for(const p of ['ui/dist','ui/dist-electron','ui/release']){fs.rmSync(p,{recursive:true,force:true});}"

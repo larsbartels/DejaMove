@@ -1,4 +1,6 @@
-import type { Side, VariantSegment, VariantSide } from '../types';
+import type { PositionMatch, Side, VariantSegment, VariantSide } from '../types';
+
+export const INITIAL_NORMALIZED_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -';
 
 export interface TreeFilterOptions {
   search: string;
@@ -279,4 +281,37 @@ export function collectExpandableIds(nodes: RepertoireTreeNode[]): Set<string> {
     }
   }
   return ids;
+}
+
+/**
+ * Resolves which variant segment IDs should be highlighted green as matching the board's current
+ * position while avoiding false positives on branch-point child starts and initial position.
+ */
+export function resolveBoardMatchedSegmentIds(
+  matches: PositionMatch[],
+  currentNormalizedFen: string | undefined,
+  selectedSegmentId: string | null,
+  isExploring: boolean,
+): Set<string> {
+  if (matches.length === 0) {
+    return new Set();
+  }
+
+  const nonStart = matches.filter((m) => m.matchKind !== 'start');
+  if (nonStart.length > 0) {
+    return new Set(nonStart.map((m) => m.segmentId));
+  }
+
+  if (currentNormalizedFen === INITIAL_NORMALIZED_FEN) {
+    if (
+      !isExploring &&
+      selectedSegmentId &&
+      matches.some((m) => m.segmentId === selectedSegmentId)
+    ) {
+      return new Set([selectedSegmentId]);
+    }
+    return new Set();
+  }
+
+  return new Set(matches.map((m) => m.segmentId));
 }

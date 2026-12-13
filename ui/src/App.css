@@ -533,8 +533,31 @@ button.danger:hover:not(:disabled) {
 }
 
 .tree-item.active {
-  background: #28352c;
-  border-color: #5b8c68;
+  background: #252b26;
+  border-color: #4f6f58;
+}
+
+.tree-item.on-board {
+  background: #1d442a;
+  border-color: #4ade80;
+  box-shadow:
+    inset 3px 0 0 #4ade80,
+    0 0 0 1px rgba(74, 222, 128, 0.2);
+}
+
+.tree-item.on-board:hover:not(:disabled) {
+  background: #235232;
+  border-color: #6ee79a;
+}
+
+.tree-on-board-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #4ade80;
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.75);
+  flex-shrink: 0;
+  margin-top: 5px;
 }
 
 .tree-item.context-only {

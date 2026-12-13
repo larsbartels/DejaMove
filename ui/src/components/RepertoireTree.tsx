@@ -12,6 +12,7 @@ import {
 interface RepertoireTreeProps {
   segments: VariantSegment[];
   selectedId: string | null;
+  boardMatchedIds?: Set<string>;
   recordingMode: boolean;
   search: string;
   activeTag: string | null;
@@ -27,6 +28,7 @@ const SIDE_FILTER_OPTIONS: Array<{ value: 'all' | Side; label: string }> = [
 export function RepertoireTree({
   segments,
   selectedId,
+  boardMatchedIds,
   recordingMode,
   search,
   activeTag,
@@ -43,21 +45,36 @@ export function RepertoireTree({
   const expandableIds = useMemo(() => collectExpandableIds(roots), [roots]);
 
   useEffect(() => {
-    if (!selectedId || recordingMode) return;
-    const ancestors = collectAncestorIds(segments, selectedId);
-    if (ancestors.size === 0) return;
+    const targets = new Set<string>();
+    if (selectedId && !recordingMode) {
+      targets.add(selectedId);
+    }
+    if (boardMatchedIds) {
+      for (const id of boardMatchedIds) {
+        targets.add(id);
+      }
+    }
+    if (targets.size === 0) return;
+
+    const ancestorsToOpen = new Set<string>();
+    for (const targetId of targets) {
+      for (const ancestorId of collectAncestorIds(segments, targetId)) {
+        ancestorsToOpen.add(ancestorId);
+      }
+    }
+    if (ancestorsToOpen.size === 0) return;
 
     setCollapsedIds((prev) => {
       let changed = false;
       const next = new Set(prev);
-      for (const ancestorId of ancestors) {
+      for (const ancestorId of ancestorsToOpen) {
         if (next.delete(ancestorId)) {
           changed = true;
         }
       }
       return changed ? next : prev;
     });
-  }, [selectedId, recordingMode, segments]);
+  }, [selectedId, recordingMode, boardMatchedIds, segments]);
 
   const toggleCollapsed = (segmentId: string) => {
     setCollapsedIds((prev) => {
@@ -97,6 +114,7 @@ export function RepertoireTree({
   const renderNode = (node: RepertoireTreeNode) => {
     const seg = node.segment;
     const isSelected = !recordingMode && selectedId === seg.id;
+    const isOnBoard = Boolean(boardMatchedIds?.has(seg.id));
     const hasChildren = node.children.length > 0;
     const isCollapsed = hasChildren && collapsedIds.has(seg.id);
     const showChildren =
@@ -128,7 +146,7 @@ export function RepertoireTree({
 
           <button
             type="button"
-            className={`tree-item ${isSelected ? 'active' : ''} ${isContextOnly ? 'context-only' : ''}`}
+            className={`tree-item ${isSelected ? 'active' : ''} ${isOnBoard ? 'on-board' : ''} ${isContextOnly ? 'context-only' : ''}`}
             onClick={() => onSelectSegment(seg)}
           >
             <div className="tree-item-header">
@@ -136,6 +154,13 @@ export function RepertoireTree({
               <span className="tree-item-name" title={node.fullLabel}>
                 {node.label}
               </span>
+              {isOnBoard && (
+                <span
+                  className="tree-on-board-dot"
+                  title="Current board position is in this variant"
+                  aria-label="On board"
+                />
+              )}
             </div>
 
             <div className="tree-item-meta">

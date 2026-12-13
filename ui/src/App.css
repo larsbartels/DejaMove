@@ -283,11 +283,40 @@ button.danger:hover:not(:disabled) {
 }
 
 .repertoire-pane {
-  width: 280px;
+  width: 320px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+
+.pane-resizer {
+  width: 8px;
+  margin: 0 -14px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+
+.pane-resizer::after {
+  content: '';
+  width: 2px;
+  height: 44px;
+  border-radius: 999px;
+  background: #35322b;
+  transition:
+    background-color 120ms ease,
+    height 120ms ease;
+}
+
+.pane-resizer:hover::after,
+.pane-resizer.active::after {
+  background: #6b9e78;
+  height: 76px;
 }
 
 .repertoire-card {
@@ -299,7 +328,7 @@ button.danger:hover:not(:disabled) {
 
 .panel-header-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 10px;
@@ -307,9 +336,16 @@ button.danger:hover:not(:disabled) {
 
 .panel-header-row h2 {
   margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
+.panel-header-row > button,
+.panel-header-row > .nav-mini {
+  flex-shrink: 0;
 }
 
 .variant-list {
@@ -642,6 +678,10 @@ textarea {
 .link-chip {
   font-size: 0.78rem;
   padding: 3px 8px;
+  max-width: 100%;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .nav-mini {
@@ -1050,6 +1090,22 @@ textarea {
   padding: 6px 8px;
   background: #201e1a;
   border: 1px solid #35322b;
+}
+
+.fen-match-item .variant-item-top {
+  align-items: flex-start;
+}
+
+.fen-match-item .variant-name {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+
+.fen-match-item .side-badge,
+.fen-match-item .score-badge {
+  flex-shrink: 0;
 }
 
 .fen-match-item:hover:not(:disabled) {

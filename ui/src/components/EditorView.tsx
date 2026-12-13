@@ -1,6 +1,8 @@
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChessBoardView } from './ChessBoardView';
 import { BoardSetupModal } from './BoardSetupModal';
+import { RepertoireTree } from './RepertoireTree';
+import { formatSideBadge, getVariantLabel } from '../utils/repertoireTree';
 import type {
   AddVariantResponse,
   BoardArrow,
@@ -23,33 +25,34 @@ interface EditorViewProps {
   onOpenFenInAnalysis: (fen: string) => void;
 }
 
+const REPERTOIRE_WIDTH_STORAGE_KEY = 'dejamove.repertoireWidth';
+const DEFAULT_REPERTOIRE_WIDTH = 320;
+const MIN_REPERTOIRE_WIDTH = 240;
+const MAX_REPERTOIRE_WIDTH = 480;
+
+function clampRepertoireWidth(width: number): number {
+  return Math.max(MIN_REPERTOIRE_WIDTH, Math.min(MAX_REPERTOIRE_WIDTH, width));
+}
+
+function loadStoredRepertoireWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(REPERTOIRE_WIDTH_STORAGE_KEY);
+    if (!raw) return DEFAULT_REPERTOIRE_WIDTH;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) ? clampRepertoireWidth(parsed) : DEFAULT_REPERTOIRE_WIDTH;
+  } catch {
+    return DEFAULT_REPERTOIRE_WIDTH;
+  }
+}
+
 function formatMatchLocation(m: PositionMatch): string {
   if (m.matchKind === 'start') return 'Start';
   if (m.matchKind === 'end') return m.moveSan ? `End (${m.moveSan})` : 'End';
   return m.moveSan ? `After ${m.moveSan}` : `Ply ${m.plyIndex}`;
 }
 
-function getVariantLabel(seg: VariantSegment): string {
-  return seg.displayName || seg.name || 'Variant';
-}
-
-function formatSideBadge(side: VariantSide): string {
-  if (side === 'white') return 'W';
-  if (side === 'black') return 'B';
-  return 'W/B';
-}
-
 function boardOrientationFor(side: VariantSide): Side {
   return side === 'black' ? 'black' : 'white';
-}
-
-function formatVariantScoreSummary(seg: VariantSegment): string {
-  if (seg.side === 'both') {
-    const w = Math.round(seg.effectiveWhiteScore ?? seg.whiteStats?.score ?? seg.stats.score);
-    const b = Math.round(seg.effectiveBlackScore ?? seg.blackStats?.score ?? 0);
-    return `W ${w}% · B ${b}%`;
-  }
-  return `${Math.round(seg.effectiveScore ?? seg.stats.score)}%`;
 }
 
 interface EditorPly {
@@ -93,6 +96,9 @@ export function EditorView({
   const [fenQuery, setFenQuery] = useState('');
   const [fenSearchResult, setFenSearchResult] = useState<FindByFenResponse | null>(null);
   const [fenSearchError, setFenSearchError] = useState<string | null>(null);
+  const [repertoireWidth, setRepertoireWidth] = useState<number>(loadStoredRepertoireWidth);
+  const [isResizingPane, setIsResizingPane] = useState(false);
+  const resizeStartRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
   const selectedSegment = useMemo(
     () => segments.find((s) => s.id === selectedId) ?? null,
@@ -112,25 +118,39 @@ export function EditorView({
     return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
   }, [segments]);
 
-  const filteredSegments = useMemo(() => {
-    const q = variantSearch.trim().toLowerCase();
-    const tagFilter = activeTagFilter?.toLowerCase() ?? null;
+  useEffect(() => {
+    if (!isResizingPane) return;
 
-    return segments.filter((seg) => {
-      const segTags = seg.tags ?? [];
-      if (tagFilter && !segTags.some((t) => t.toLowerCase() === tagFilter)) {
-        return false;
-      }
-      if (!q) return true;
-      if (q.startsWith('#')) {
-        const tagQuery = q.slice(1).trim();
-        if (!tagQuery) return segTags.length > 0;
-        return segTags.some((t) => t.toLowerCase().includes(tagQuery));
-      }
-      const label = getVariantLabel(seg).toLowerCase();
-      return label.includes(q) || segTags.some((t) => t.toLowerCase().includes(q));
-    });
-  }, [segments, variantSearch, activeTagFilter]);
+    const handleMouseMove = (e: MouseEvent) => {
+      const drag = resizeStartRef.current;
+      if (!drag) return;
+      setRepertoireWidth(clampRepertoireWidth(drag.startWidth + (e.clientX - drag.startX)));
+    };
+
+    const handleMouseUp = () => {
+      resizeStartRef.current = null;
+      setIsResizingPane(false);
+    };
+
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [isResizingPane]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(REPERTOIRE_WIDTH_STORAGE_KEY, String(repertoireWidth));
+    } catch {
+      // Ignore storage write errors when restricted.
+    }
+  }, [repertoireWidth]);
 
   const loadBoardAtFen = useCallback(async (fen?: string) => {
     const res = await window.dejamove.rpc<BoardStateResponse>(
@@ -626,9 +646,19 @@ export function EditorView({
       }));
   }, [recordingMode, selectedSegment, cursor, history.length, segments]);
 
+  const editorTitle = recordingMode
+    ? extendTargetId
+      ? `Extend: ${selectedSegment ? getVariantLabel(selectedSegment) : 'Variant'}`
+      : branchSource
+        ? 'New Branch'
+        : 'New Variant'
+    : selectedSegment
+      ? getVariantLabel(selectedSegment)
+      : 'Editor';
+
   return (
     <div className="workspace">
-      <aside className="repertoire-pane">
+      <aside className="repertoire-pane" style={{ width: repertoireWidth }}>
         <div className="panel-card repertoire-card">
           <div className="panel-header-row">
             <h2>Repertoire ({segments.length})</h2>
@@ -684,7 +714,9 @@ export function EditorView({
                       >
                         <div className="variant-item-top">
                           <span className={`side-badge ${m.side}`}>{formatSideBadge(m.side)}</span>
-                          <span className="variant-name">{m.name}</span>
+                          <span className="variant-name" title={m.name}>
+                            {m.name}
+                          </span>
                           <span className="score-badge">{Math.round(m.effectiveScore)}%</span>
                         </div>
                         <div className="variant-item-sub">
@@ -764,56 +796,33 @@ export function EditorView({
             )}
           </div>
 
-          <div className="variant-list">
-            {segments.length === 0 ? (
-              <p className="muted">No variants yet. Click + New to create one.</p>
-            ) : filteredSegments.length === 0 ? (
-              <p className="muted">No variants match the current search or tag filter.</p>
-            ) : (
-              filteredSegments.map((seg) => {
-                const isSelected = !recordingMode && selectedSegment?.id === seg.id;
-                return (
-                  <button
-                    key={seg.id}
-                    type="button"
-                    className={`variant-item ${isSelected ? 'active' : ''}`}
-                    onClick={() => {
-                      setSelectedId(seg.id);
-                      void loadSegmentIntoBoard(seg);
-                    }}
-                  >
-                    <div className="variant-item-top">
-                      <span className={`side-badge ${seg.side}`}>{formatSideBadge(seg.side)}</span>
-                      <span className="variant-name">{getVariantLabel(seg)}</span>
-                      <span className="score-badge">{formatVariantScoreSummary(seg)}</span>
-                    </div>
-                    <div className="variant-item-sub">
-                      <span>{seg.moves.length} plies</span>
-                      {seg.parentIds.length > 0 && (
-                        <span>
-                          {seg.parentIds.length === 1
-                            ? '1 parent'
-                            : `${seg.parentIds.length} parents`}
-                        </span>
-                      )}
-                      {seg.childIds.length > 0 && <span>{seg.childIds.length} branches</span>}
-                    </div>
-                    {(seg.tags?.length ?? 0) > 0 && (
-                      <div className="variant-tags-row">
-                        {seg.tags!.map((tag) => (
-                          <span key={tag} className="tag-pill">
-                            #{tag}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </button>
-                );
-              })
-            )}
-          </div>
+          <RepertoireTree
+            segments={segments}
+            selectedId={selectedSegment?.id ?? null}
+            recordingMode={recordingMode}
+            search={variantSearch}
+            activeTag={activeTagFilter}
+            onSelectSegment={(seg) => {
+              setSelectedId(seg.id);
+              void loadSegmentIntoBoard(seg);
+            }}
+          />
         </div>
       </aside>
+
+      <div
+        className={`pane-resizer ${isResizingPane ? 'active' : ''}`}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize repertoire panel"
+        title="Drag to resize (double-click to reset)"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          resizeStartRef.current = { startX: e.clientX, startWidth: repertoireWidth };
+          setIsResizingPane(true);
+        }}
+        onDoubleClick={() => setRepertoireWidth(DEFAULT_REPERTOIRE_WIDTH)}
+      />
 
       <section className="board-pane">
         {current ? (
@@ -834,17 +843,7 @@ export function EditorView({
       <aside className="side-pane">
         <div className="panel-card">
           <div className="panel-header-row">
-            <h2>
-              {recordingMode
-                ? extendTargetId
-                  ? `Extend: ${selectedSegment ? getVariantLabel(selectedSegment) : 'Variant'}`
-                  : branchSource
-                    ? 'New Branch'
-                    : 'New Variant'
-                : selectedSegment
-                  ? getVariantLabel(selectedSegment)
-                  : 'Editor'}
-            </h2>
+            <h2 title={editorTitle}>{editorTitle}</h2>
             <button
               type="button"
               onClick={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))}
@@ -1076,6 +1075,7 @@ export function EditorView({
                           key={pid}
                           type="button"
                           className="link-chip"
+                          title={getVariantLabel(parent)}
                           onClick={() => {
                             setSelectedId(pid);
                             void loadSegmentIntoBoard(parent);
@@ -1099,6 +1099,7 @@ export function EditorView({
                           key={cid}
                           type="button"
                           className="link-chip"
+                          title={getVariantLabel(child)}
                           onClick={() => {
                             setSelectedId(cid);
                             void loadSegmentIntoBoard(child);

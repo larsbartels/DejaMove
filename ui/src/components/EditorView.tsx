@@ -2,11 +2,16 @@ import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } fro
 import { ChessBoardView } from './ChessBoardView';
 import { BoardSetupModal } from './BoardSetupModal';
 import { RepertoireTree } from './RepertoireTree';
-import { formatSideBadge, getVariantLabel } from '../utils/repertoireTree';
+import {
+  formatSideBadge,
+  getVariantLabel,
+  resolveBoardMatchedSegmentIds,
+} from '../utils/repertoireTree';
 import type {
   AddVariantResponse,
   BoardArrow,
   BoardStateResponse,
+  ContinuationOption,
   EditVariantResponse,
   EditorTargetLocation,
   FindByFenResponse,
@@ -96,6 +101,10 @@ export function EditorView({
   const [fenQuery, setFenQuery] = useState('');
   const [fenSearchResult, setFenSearchResult] = useState<FindByFenResponse | null>(null);
   const [fenSearchError, setFenSearchError] = useState<string | null>(null);
+  const [isExploring, setIsExploring] = useState(false);
+  const [repertoireContinuations, setRepertoireContinuations] = useState<ContinuationOption[]>([]);
+  const [boardPositionMatches, setBoardPositionMatches] = useState<PositionMatch[]>([]);
+  const [boardNormalizedFen, setBoardNormalizedFen] = useState<string | undefined>(undefined);
   const [repertoireWidth, setRepertoireWidth] = useState<number>(loadStoredRepertoireWidth);
   const [isResizingPane, setIsResizingPane] = useState(false);
   const resizeStartRef = useRef<{ startX: number; startWidth: number } | null>(null);
@@ -208,6 +217,7 @@ export function EditorView({
       setDraftTags(seg.tags ?? []);
       setTagInput('');
       setRecordingMode(false);
+      setIsExploring(false);
       setBranchSource(null);
       setExtendTargetId(null);
       setConfirmDeleteId(null);
@@ -239,7 +249,7 @@ export function EditorView({
   }, [targetLocation, segments, loadSegmentIntoBoard]);
 
   useEffect(() => {
-    if (!recordingMode && !selectedSegment) {
+    if (!recordingMode && !isExploring && !selectedSegment) {
       if (targetLocation && segments.some((s) => s.id === targetLocation.segmentId)) {
         return;
       }
@@ -254,6 +264,7 @@ export function EditorView({
     segments,
     selectedSegment,
     recordingMode,
+    isExploring,
     targetLocation,
     loadSegmentIntoBoard,
     loadBoardAtFen,
@@ -274,6 +285,12 @@ export function EditorView({
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         setCursor((c) => Math.min(history.length - 1, c + 1));
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        setCursor(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        setCursor(Math.max(0, history.length - 1));
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -283,6 +300,7 @@ export function EditorView({
   const startNewVariant = async () => {
     setSelectedId(null);
     setRecordingMode(true);
+    setIsExploring(false);
     setBranchSource(null);
     setExtendTargetId(null);
     setConfirmDeleteId(null);
@@ -299,6 +317,7 @@ export function EditorView({
   const startNewVariantFromFen = async (fen: string, side: Side) => {
     setSelectedId(null);
     setRecordingMode(true);
+    setIsExploring(false);
     setBranchSource(null);
     setExtendTargetId(null);
     setConfirmDeleteId(null);
@@ -317,6 +336,7 @@ export function EditorView({
     if (!seg) return;
     setSelectedId(seg.id);
     setRecordingMode(false);
+    setIsExploring(false);
     setBranchSource(null);
     void loadSegmentIntoBoard(seg, match.plyIndex);
   };
@@ -362,6 +382,7 @@ export function EditorView({
     setExtendTargetId(null);
     setConfirmDeleteId(null);
     setRecordingMode(true);
+    setIsExploring(false);
     setDraftName('');
     setDraftSide(selectedSegment.side);
     setDraftTags(selectedSegment.tags ?? []);
@@ -382,6 +403,7 @@ export function EditorView({
     setBranchSource(null);
     setConfirmDeleteId(null);
     setRecordingMode(true);
+    setIsExploring(false);
     setDraftName(selectedSegment.name);
     setDraftSide(selectedSegment.side);
     setDraftTags(selectedSegment.tags ?? []);
@@ -413,57 +435,13 @@ export function EditorView({
     const current = history[cursor];
     if (!current) return;
 
-    // If viewing a saved segment, playing a move switches into recording a branch from here.
-    if (!recordingMode && selectedSegment) {
-      const res = await window.dejamove.rpc<BoardStateResponse>('board.applyMove', {
-        fen: current.fen,
-        move: uci,
-      });
-      if (!res.valid) return;
-
-      setExtendTargetId(null);
-      setConfirmDeleteId(null);
-      setDraftTags(selectedSegment.tags ?? []);
-      setTagInput('');
-
-      if (cursor === 0) {
-        setRecordingMode(true);
-        setBranchSource(null);
-        setDraftName('');
-        setDraftSide(selectedSegment.side);
-        setHistory([
-          current,
-          {
-            fen: res.fen,
-            sideToMove: res.sideToMove,
-            legalMoves: res.legalMoves,
-            uci: res.uci,
-            san: res.san,
-            description: '',
-          },
-        ]);
-        setCursor(1);
-        setStatusMsg('Recording new line. Continue playing moves and click Save Variant.');
-      } else {
-        setBranchSource({ parentId: selectedSegment.id, afterPly: cursor - 1 });
-        setRecordingMode(true);
-        setDraftName('');
-        setDraftSide(selectedSegment.side);
-        setHistory([
-          { ...current, uci: undefined, san: undefined, description: '' },
-          {
-            fen: res.fen,
-            sideToMove: res.sideToMove,
-            legalMoves: res.legalMoves,
-            uci: res.uci,
-            san: res.san,
-            description: '',
-          },
-        ]);
-        setCursor(1);
-        setStatusMsg('Recording new branch. Continue playing moves and click Save Branch.');
+    // When viewing a saved variant and stepping along its next recorded move, stay inside it.
+    if (!recordingMode && !isExploring && selectedSegment) {
+      const nextSaved = history[cursor + 1];
+      if (nextSaved?.uci === uci) {
+        setCursor(cursor + 1);
+        return;
       }
-      return;
     }
 
     const res = await window.dejamove.rpc<BoardStateResponse>('board.applyMove', {
@@ -482,6 +460,46 @@ export function EditorView({
     };
     setHistory((prev) => [...prev.slice(0, cursor + 1), nextEntry]);
     setCursor((c) => c + 1);
+
+    if (!recordingMode) {
+      setIsExploring(true);
+      setSelectedId(null);
+      setExtendTargetId(null);
+      setBranchSource(null);
+      setConfirmDeleteId(null);
+      setErrorMsg(null);
+      setStatusMsg(null);
+    }
+  };
+
+  const startSaveFromExploration = () => {
+    const line = history.slice(0, cursor + 1);
+    if (line.length <= 1) {
+      setErrorMsg('Play at least one move on the board before saving.');
+      return;
+    }
+    setHistory(line);
+    setIsExploring(false);
+    setRecordingMode(true);
+    setBranchSource(null);
+    setExtendTargetId(null);
+    setDraftName('');
+    setDraftTags([]);
+    setTagInput('');
+    setErrorMsg(null);
+    setStatusMsg('Review optional name/side/tags and click Save Variant.');
+  };
+
+  const resetToFreeBoard = async (fen?: string) => {
+    setSelectedId(null);
+    setRecordingMode(false);
+    setIsExploring(true);
+    setBranchSource(null);
+    setExtendTargetId(null);
+    setConfirmDeleteId(null);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    await loadBoardAtFen(fen);
   };
 
   const saveRecordedVariant = async () => {
@@ -628,23 +646,85 @@ export function EditorView({
   };
 
   const current = history[cursor];
+  const currentFen = current?.fen;
   const lastMove: [string, string] | undefined =
     current?.uci && current.uci.length >= 4
       ? [current.uci.slice(0, 2), current.uci.slice(2, 4)]
       : undefined;
 
-  // When at the end of a saved segment, show arrows for its child continuations.
-  const childArrows: BoardArrow[] = useMemo(() => {
-    if (recordingMode || !selectedSegment || cursor !== history.length - 1) return [];
-    return selectedSegment.childIds
-      .map((cid) => segments.find((s) => s.id === cid))
-      .filter((c): c is VariantSegment => Boolean(c && c.moves.length > 0))
-      .map((c) => ({
-        orig: c.moves[0].uci.slice(0, 2),
-        dest: c.moves[0].uci.slice(2, 4),
-        brush: 'green' as const,
-      }));
-  }, [recordingMode, selectedSegment, cursor, history.length, segments]);
+  useEffect(() => {
+    if (!currentFen) {
+      setRepertoireContinuations([]);
+      setBoardPositionMatches([]);
+      setBoardNormalizedFen(undefined);
+      return;
+    }
+
+    let cancelled = false;
+    void Promise.all([
+      window.dejamove.rpc<{ continuations: ContinuationOption[] }>('repertoire.continuationsAt', {
+        fen: currentFen,
+      }),
+      window.dejamove.rpc<FindByFenResponse>('repertoire.findByFen', {
+        fen: currentFen,
+      }),
+    ])
+      .then(([contRes, matchRes]) => {
+        if (cancelled) return;
+        setRepertoireContinuations(contRes.continuations ?? []);
+        setBoardPositionMatches(matchRes.ok ? (matchRes.matches ?? []) : []);
+        setBoardNormalizedFen(matchRes.ok ? matchRes.normalizedFen : undefined);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setRepertoireContinuations([]);
+        setBoardPositionMatches([]);
+        setBoardNormalizedFen(undefined);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentFen, segments]);
+
+  const repertoireArrows: BoardArrow[] = useMemo(() => {
+    const seen = new Set<string>();
+    const list: BoardArrow[] = [];
+    for (const cont of repertoireContinuations) {
+      if (cont.uci.length < 4) continue;
+      const orig = cont.uci.slice(0, 2);
+      const dest = cont.uci.slice(2, 4);
+      const key = `${orig}-${dest}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({ orig, dest, brush: 'green' });
+    }
+    return list;
+  }, [repertoireContinuations]);
+
+  const boardMatchedIds = useMemo(
+    () =>
+      resolveBoardMatchedSegmentIds(
+        boardPositionMatches,
+        boardNormalizedFen,
+        selectedSegment?.id ?? null,
+        isExploring,
+      ),
+    [boardPositionMatches, boardNormalizedFen, selectedSegment?.id, isExploring],
+  );
+
+  const boardMatchedEntries = useMemo(() => {
+    const seen = new Set<string>();
+    const entries: Array<{ segment: VariantSegment; match: PositionMatch }> = [];
+    for (const m of boardPositionMatches) {
+      if (!boardMatchedIds.has(m.segmentId) || seen.has(m.segmentId)) continue;
+      const seg = segments.find((s) => s.id === m.segmentId);
+      if (!seg) continue;
+      seen.add(m.segmentId);
+      entries.push({ segment: seg, match: m });
+    }
+    return entries;
+  }, [boardPositionMatches, boardMatchedIds, segments]);
 
   const editorTitle = recordingMode
     ? extendTargetId
@@ -652,9 +732,13 @@ export function EditorView({
       : branchSource
         ? 'New Branch'
         : 'New Variant'
-    : selectedSegment
-      ? getVariantLabel(selectedSegment)
-      : 'Editor';
+    : isExploring
+      ? boardMatchedEntries.length === 1
+        ? getVariantLabel(boardMatchedEntries[0].segment)
+        : 'Explore Board'
+      : selectedSegment
+        ? getVariantLabel(selectedSegment)
+        : 'Editor';
 
   return (
     <div className="workspace">
@@ -799,6 +883,7 @@ export function EditorView({
           <RepertoireTree
             segments={segments}
             selectedId={selectedSegment?.id ?? null}
+            boardMatchedIds={boardMatchedIds}
             recordingMode={recordingMode}
             search={variantSearch}
             activeTag={activeTagFilter}
@@ -831,7 +916,7 @@ export function EditorView({
             orientation={orientation}
             turnColor={current.sideToMove}
             legalMoves={current.legalMoves}
-            arrows={childArrows}
+            arrows={repertoireArrows}
             lastMove={lastMove}
             onMove={(uci) => void handleBoardMove(uci)}
           />
@@ -963,13 +1048,66 @@ export function EditorView({
                     setRecordingMode(false);
                     setBranchSource(null);
                     setExtendTargetId(null);
-                    if (selectedSegment) void loadSegmentIntoBoard(selectedSegment);
+                    if (selectedSegment) {
+                      void loadSegmentIntoBoard(selectedSegment);
+                    } else {
+                      setIsExploring(true);
+                    }
                   }}
                 >
                   Cancel
                 </button>
               </div>
             </>
+          ) : isExploring ? (
+            <div className="editor-actions">
+              {boardMatchedEntries.length > 0 ? (
+                <div className="links-row">
+                  <span className="muted">In repertoire:</span>
+                  {boardMatchedEntries.map(({ segment, match }) => (
+                    <button
+                      key={segment.id}
+                      type="button"
+                      className="link-chip repertoire-match-chip"
+                      title={getVariantLabel(segment)}
+                      onClick={() => jumpToMatch(match)}
+                    >
+                      {getVariantLabel(segment)}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="muted">
+                  Position is outside the current repertoire. Green arrows show repertoire moves
+                  whenever available.
+                </p>
+              )}
+
+              <div className="form-row">
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={cursor === 0}
+                  onClick={startSaveFromExploration}
+                >
+                  Save Line as Variant
+                </button>
+                <button type="button" onClick={() => void resetToFreeBoard()}>
+                  Start Position
+                </button>
+              </div>
+
+              <div className="form-row">
+                <button type="button" onClick={() => setShowSetupModal(true)}>
+                  Board Setup...
+                </button>
+                {current && (
+                  <button type="button" onClick={() => onOpenFenInAnalysis(current.fen)}>
+                    Open in Analysis
+                  </button>
+                )}
+              </div>
+            </div>
           ) : (
             selectedSegment && (
               <div className="editor-actions">
@@ -1204,7 +1342,11 @@ export function EditorView({
           onCancel={() => setShowSetupModal(false)}
           onConfirm={(fen) => {
             setShowSetupModal(false);
-            void loadBoardAtFen(fen);
+            if (recordingMode) {
+              void loadBoardAtFen(fen);
+            } else {
+              void resetToFreeBoard(fen);
+            }
           }}
         />
       )}

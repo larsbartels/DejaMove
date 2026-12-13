@@ -707,6 +707,17 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+.link-chip.repertoire-match-chip {
+  background: #1d442a;
+  border-color: #4ade80;
+  color: #dcfce7;
+}
+
+.link-chip.repertoire-match-chip:hover:not(:disabled) {
+  background: #235232;
+  border-color: #6ee79a;
+}
+
 .nav-mini {
   display: flex;
   gap: 4px;
